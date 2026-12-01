@@ -69,6 +69,8 @@ type Backend interface {
 	RandomBook() (library.Comic, error)
 	SimilarBooks() ([]library.Comic, error)
 	CheckAppUpdate(ctx context.Context) (updatecheck.Info, error)
+	StartAppDownload(rawURL, name string) error
+	AppDownload() updatecheck.DownloadState
 	StartSync() (transfer.Offer, error)
 	StopSync() error
 	SyncStatus() transfer.Offer
@@ -117,6 +119,8 @@ func New(b Backend, token string) http.Handler {
 	mux.HandleFunc("GET /v1/discover/random", s.randomBook)
 	mux.HandleFunc("GET /v1/discover/similar", s.similarBooks)
 	mux.HandleFunc("GET /v1/app/update", s.appUpdate)
+	mux.HandleFunc("POST /v1/app/update/download", s.appDownloadStart)
+	mux.HandleFunc("GET /v1/app/update/download", s.appDownloadStatus)
 	mux.HandleFunc("POST /v1/sync/start", s.syncStart)
 	mux.HandleFunc("POST /v1/sync/stop", s.syncStop)
 	mux.HandleFunc("GET /v1/sync", s.syncStatus)

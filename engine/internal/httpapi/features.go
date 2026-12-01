@@ -276,6 +276,26 @@ func (s *server) appUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, info)
 }
 
+func (s *server) appDownloadStart(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		URL  string `json:"url"`
+		Name string `json:"name"`
+	}
+	if err := readJSON(r, &body); err != nil || body.URL == "" {
+		writeError(w, http.StatusBadRequest, "安装包地址不正确")
+		return
+	}
+	if err := s.b.StartAppDownload(body.URL, body.Name); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.b.AppDownload())
+}
+
+func (s *server) appDownloadStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.b.AppDownload())
+}
+
 func (s *server) syncStart(w http.ResponseWriter, _ *http.Request) {
 	offer, err := s.b.StartSync()
 	if err != nil {

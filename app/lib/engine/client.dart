@@ -166,6 +166,19 @@ class EngineClient {
 
   Future<AppRelease> appUpdate() async => AppRelease.fromJson(await _send('GET', '/v1/app/update'));
 
+  Future<SavedUpdate> downloadUpdate(String url, String name) async {
+    await _send('POST', '/v1/app/update/download', {'url': url, 'name': name});
+    for (var i = 0; i < 600; i++) {
+      final status = SavedUpdate.fromJson(await _send('GET', '/v1/app/update/download'));
+      if (status.finished) {
+        if (status.error.isNotEmpty) throw EngineException(status.error);
+        return status;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    throw EngineException('下载安装包超时');
+  }
+
   Future<SyncOffer> startSync() async => SyncOffer.fromJson(await _send('POST', '/v1/sync/start', const {}));
 
   Future<void> stopSync() => _send('POST', '/v1/sync/stop', const {});

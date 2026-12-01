@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -31,7 +32,12 @@ type Settings struct {
 	// chosen, which is treated as on.
 	KeepScreenOn *bool `json:"keepScreenOn,omitempty"`
 	// HTTPProxy is optional. Empty means a direct connection.
+	// It applies to the comic site only.
 	HTTPProxy string `json:"httpProxy,omitempty"`
+	// UpdateProxy is optional and separate from HTTPProxy.
+	// Empty means the default local proxy http://127.0.0.1:7897, used only
+	// when checking for and downloading a new app release.
+	UpdateProxy string `json:"updateProxy,omitempty"`
 	// WifiOnly holds the download queue unless the device reports an unmetered network.
 	// Nil means the user has not asked for it.
 	WifiOnly *bool `json:"wifiOnly,omitempty"`
@@ -199,8 +205,47 @@ func sanitize(in Settings) Settings {
 		in.VolumeKeys = boolPtr(true)
 	}
 	in.HTTPProxy = NormalizeProxy(in.HTTPProxy)
+	canonical, err := CanonicalUpdateProxy(in.UpdateProxy)
+	if err != nil {
+		in.UpdateProxy = ""
+	} else {
+		in.UpdateProxy = canonical
+	}
 	return in
 }
+
+// DefaultUpdateProxy is used when the update-proxy field is left empty.
+const DefaultUpdateProxy = "http://127.0.0.1:7897"
+
+// CanonicalUpdateProxy stores a custom update proxy.
+// An empty value stays empty so the settings screen can show the default as
+// placeholder text. host:port is accepted and stored as an http URL.
+func CanonicalUpdateProxy(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	candidate := raw
+	if !strings.Contains(candidate, "://") {
+		candidate = "http://" + candidate
+	}
+	u, err := url.Parse(candidate)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", errUpdateProxy
+	}
+	return u.String(), nil
+}
+
+// EffectiveUpdateProxy is the proxy actually used for release checks and downloads.
+func EffectiveUpdateProxy(stored string) string {
+	canonical, err := CanonicalUpdateProxy(stored)
+	if err != nil || canonical == "" {
+		return DefaultUpdateProxy
+	}
+	return canonical
+}
+
+var errUpdateProxy = errors.New("更新代理地址不正确")
 
 // NormalizeProxy returns a usable http(s) proxy URL, or empty for a direct connection.
 // Anything that is not an http or https URL is treated as direct so a bad value

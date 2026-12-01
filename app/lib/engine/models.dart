@@ -349,6 +349,7 @@ class Settings {
     this.stripSpeed = 0,
     this.keepScreenOn = true,
     this.httpProxy = '',
+    this.updateProxy = '',
     this.wifiOnly = false,
     this.volumeKeys = true,
     this.dataDir = '',
@@ -372,6 +373,7 @@ class Settings {
   final double stripSpeed;
   final bool keepScreenOn;
   final String httpProxy;
+  final String updateProxy;
   final bool wifiOnly;
   final bool volumeKeys;
   final String dataDir;
@@ -400,6 +402,7 @@ class Settings {
     double? stripSpeed,
     bool? keepScreenOn,
     String? httpProxy,
+    String? updateProxy,
     bool? wifiOnly,
     bool? volumeKeys,
   }) {
@@ -421,6 +424,7 @@ class Settings {
       stripSpeed: stripSpeed ?? this.stripSpeed,
       keepScreenOn: keepScreenOn ?? this.keepScreenOn,
       httpProxy: httpProxy ?? this.httpProxy,
+      updateProxy: updateProxy ?? this.updateProxy,
       wifiOnly: wifiOnly ?? this.wifiOnly,
       volumeKeys: volumeKeys ?? this.volumeKeys,
       dataDir: dataDir,
@@ -448,6 +452,7 @@ class Settings {
     stripSpeed: (json['stripSpeed'] as num?)?.toDouble() ?? 0,
     keepScreenOn: json['keepScreenOn'] != false,
     httpProxy: (json['httpProxy'] ?? '') as String,
+    updateProxy: (json['updateProxy'] ?? '') as String,
     wifiOnly: json['wifiOnly'] == true,
     volumeKeys: json['volumeKeys'] != false,
     dataDir: (json['dataDir'] ?? '') as String,
@@ -472,6 +477,7 @@ class Settings {
     'stripSpeed': stripSpeed,
     'keepScreenOn': keepScreenOn,
     'httpProxy': httpProxy,
+    'updateProxy': updateProxy,
     'wifiOnly': wifiOnly,
     'volumeKeys': volumeKeys,
     'dataDir': dataDir,
@@ -755,6 +761,19 @@ class DownloadBatch {
   );
 }
 
+class ReleaseAsset {
+  const ReleaseAsset({required this.name, required this.url, this.size = 0});
+  final String name;
+  final String url;
+  final int size;
+
+  factory ReleaseAsset.fromJson(Map<String, dynamic> json) => ReleaseAsset(
+    name: (json['name'] ?? '') as String,
+    url: (json['url'] ?? '') as String,
+    size: asInt(json['size']),
+  );
+}
+
 class AppRelease {
   const AppRelease({
     this.current = '',
@@ -762,6 +781,7 @@ class AppRelease {
     this.url = '',
     this.notes = '',
     this.available = false,
+    this.assets = const [],
   });
 
   final String current;
@@ -769,6 +789,7 @@ class AppRelease {
   final String url;
   final String notes;
   final bool available;
+  final List<ReleaseAsset> assets;
 
   factory AppRelease.fromJson(Map<String, dynamic> json) => AppRelease(
     current: (json['current'] ?? '') as String,
@@ -776,6 +797,61 @@ class AppRelease {
     url: (json['url'] ?? '') as String,
     notes: (json['notes'] ?? '') as String,
     available: json['available'] == true,
+    assets: (json['assets'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(ReleaseAsset.fromJson)
+        .where((asset) => asset.url.isNotEmpty)
+        .toList(),
+  );
+}
+
+/// Picks the installer for this device from a release. android and windows
+/// prefer their own package; anything else uses the first file.
+ReleaseAsset? pickUpdateAsset(List<ReleaseAsset> assets, String platform) {
+  bool isApk(ReleaseAsset asset) => asset.name.toLowerCase().endsWith('.apk');
+  bool isExe(ReleaseAsset asset) => asset.name.toLowerCase().endsWith('.exe');
+  ReleaseAsset? first(bool Function(ReleaseAsset asset) test) {
+    for (final asset in assets) {
+      if (test(asset)) return asset;
+    }
+    return null;
+  }
+
+  if (platform == 'android') {
+    return first((asset) => isApk(asset) && asset.name.toLowerCase().contains('arm64')) ?? first(isApk);
+  }
+  if (platform == 'windows') return first(isExe);
+  if (assets.isEmpty) return null;
+  return assets.first;
+}
+
+class SavedUpdate {
+  const SavedUpdate({
+    this.running = false,
+    this.finished = false,
+    this.path = '',
+    this.name = '',
+    this.bytes = 0,
+    this.message = '',
+    this.error = '',
+  });
+
+  final bool running;
+  final bool finished;
+  final String path;
+  final String name;
+  final int bytes;
+  final String message;
+  final String error;
+
+  factory SavedUpdate.fromJson(Map<String, dynamic> json) => SavedUpdate(
+    running: json['running'] == true,
+    finished: json['finished'] == true,
+    path: (json['path'] ?? '') as String,
+    name: (json['name'] ?? '') as String,
+    bytes: asInt(json['bytes']),
+    message: (json['message'] ?? '') as String,
+    error: (json['error'] ?? '') as String,
   );
 }
 

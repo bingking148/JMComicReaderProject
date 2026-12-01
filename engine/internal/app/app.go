@@ -24,6 +24,7 @@ import (
 	"github.com/bingking148/JMComicReaderProject/engine/internal/jm"
 	"github.com/bingking148/JMComicReaderProject/engine/internal/library"
 	"github.com/bingking148/JMComicReaderProject/engine/internal/transfer"
+	"github.com/bingking148/JMComicReaderProject/engine/internal/updatecheck"
 	"github.com/bingking148/JMComicReaderProject/engine/internal/version"
 )
 
@@ -48,9 +49,12 @@ type App struct {
 	client        *jm.Client
 	comics        string
 	releaseClient *http.Client
+	releasePinned bool
 	releaseURL    string
 	netMu         sync.Mutex
 	onWifi        bool
+	dlMu          sync.Mutex
+	dl            updatecheck.DownloadState
 }
 
 // Instance is a running localhost server.
@@ -102,16 +106,15 @@ func open(dataDir string, cat download.Catalog) (*App, error) {
 		return nil, err
 	}
 	a := &App{
-		DataDir:       dataDir,
-		Config:        cfg,
-		Library:       lib,
-		Covers:        covers,
-		Catalog:       cat,
-		Sync:          transfer.New(lib, comics),
-		client:        client,
-		comics:        comics,
-		releaseClient: &http.Client{Timeout: 12 * time.Second},
-		onWifi:        true,
+		DataDir: dataDir,
+		Config:  cfg,
+		Library: lib,
+		Covers:  covers,
+		Catalog: cat,
+		Sync:    transfer.New(lib, comics),
+		client:  client,
+		comics:  comics,
+		onWifi:  true,
 	}
 	a.Downloads = download.New(comics, cat, lib, func() int {
 		return a.Config.Get().Concurrency
@@ -231,6 +234,11 @@ func (a *App) public(s config.Settings) config.Public {
 }
 
 func (a *App) UpdateSettings(in config.Settings) (config.Public, error) {
+	canonical, err := config.CanonicalUpdateProxy(in.UpdateProxy)
+	if err != nil {
+		return config.Public{}, &StatusError{Code: 400, Msg: err.Error()}
+	}
+	in.UpdateProxy = canonical
 	next, err := a.Config.Update(func(s *config.Settings) { *s = in })
 	if err != nil {
 		return config.Public{}, err

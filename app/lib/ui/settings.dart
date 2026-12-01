@@ -26,6 +26,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _images;
   late final TextEditingController _dataDir;
   late final TextEditingController _proxy;
+  late final TextEditingController _updateProxy;
   int? _concurrency;
   String? _note;
   bool _movingData = false;
@@ -45,12 +46,14 @@ class _SettingsPageState extends State<SettingsPage> {
     _images = TextEditingController();
     _dataDir = TextEditingController();
     _proxy = TextEditingController();
+    _updateProxy = TextEditingController();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final settings = SessionScope.of(context).settings;
       _api.text = settings.apiDomains.join('\n');
       _images.text = settings.imageDomains.join('\n');
       _dataDir.text = settings.dataDir;
       _proxy.text = settings.httpProxy;
+      _updateProxy.text = settings.updateProxy;
       _refreshStorage();
     });
   }
@@ -61,6 +64,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _images.dispose();
     _dataDir.dispose();
     _proxy.dispose();
+    _updateProxy.dispose();
     super.dispose();
   }
 
@@ -391,6 +395,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         apiDomains: _lines(_api),
                         imageDomains: _lines(_images),
                         httpProxy: _proxy.text.trim(),
+                        updateProxy: _updateProxy.text.trim(),
                         concurrency: value.round(),
                       ),
                     );
@@ -418,6 +423,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 apiDomains: _lines(_api),
                 imageDomains: _lines(_images),
                 httpProxy: _proxy.text.trim(),
+                updateProxy: _updateProxy.text.trim(),
                 wifiOnly: value,
               ));
               if (!mounted) return;
@@ -525,6 +531,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 apiDomains: _lines(_api),
                 imageDomains: _lines(_images),
                 httpProxy: _proxy.text.trim(),
+                updateProxy: _updateProxy.text.trim(),
                 autoUpdateDomains: value,
               ),
             ),
@@ -537,6 +544,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     apiDomains: _lines(_api),
                     imageDomains: _lines(_images),
                     httpProxy: _proxy.text.trim(),
+                    updateProxy: _updateProxy.text.trim(),
                   ),
                 ),
                 child: const Text('保存域名'),
@@ -568,6 +576,18 @@ class _SettingsPageState extends State<SettingsPage> {
           const SectionLabel('关于'),
           const SizedBox(height: 8),
           Text('JMComicReader $version', style: const TextStyle(fontSize: 16)),
+          const SizedBox(height: 12),
+          const Text('更新代理', style: TextStyle(color: InkColors.mute, fontSize: 12)),
+          const SizedBox(height: 4),
+          const Text(
+            '留空就用本机 127.0.0.1:7897。只用于检查新版本和下载安装包，不影响上面的漫画 HTTP 代理。',
+            style: TextStyle(color: InkColors.mute, height: 1.4),
+          ),
+          const SizedBox(height: 8),
+          UpdateProxyField(
+            controller: _updateProxy,
+            onSubmitted: (_) => _checkUpdate(version),
+          ),
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton(onPressed: () => _checkUpdate(version), child: const Text('检查更新')),
@@ -621,27 +641,53 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _checkUpdate(String version) async {
+    final session = SessionScope.of(context);
     try {
-      final info = await SessionScope.of(context).api.appUpdate();
+      await session.saveSettings(session.settings.copyWith(updateProxy: _updateProxy.text.trim()));
+      _updateProxy.text = session.settings.updateProxy;
+    } on EngineException catch (err) {
       if (!mounted) return;
+      setState(() => _note = err.message);
+      return;
+    }
+    if (!mounted) return;
+    try {
+      final info = await session.api.appUpdate();
+      if (!mounted) return;
+      final platform = Platform.isAndroid ? 'android' : (Platform.isWindows ? 'windows' : 'other');
+      final asset = pickUpdateAsset(info.assets, platform);
       await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
           title: Text(info.available ? '有新版本 ${info.latest}' : '已是最新'),
-          content: Text(info.available ? '当前是 $version。发布页可以下载新的安装包。' : '当前是 ${info.current.isEmpty ? version : info.current}。'),
+          content: Text(info.available ? '当前是 $version。安装包会走更新代理下载。' : '当前是 ${info.current.isEmpty ? version : info.current}。'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭')),
-            if (info.available && info.url.isNotEmpty)
+            if (info.available && asset != null)
               TextButton(
                 onPressed: () {
                   Navigator.pop(context);
-                  _open(info.url);
+                  _downloadRelease(asset);
                 },
-                child: const Text('打开发布页'),
+                child: const Text('下载安装包'),
               ),
           ],
         ),
       );
+    } on EngineException catch (err) {
+      if (!mounted) return;
+      setState(() => _note = err.message);
+    }
+  }
+
+  Future<void> _downloadRelease(ReleaseAsset asset) async {
+    final session = SessionScope.of(context);
+    setState(() => _note = '正在通过更新代理下载');
+    try {
+      final saved = await session.api.downloadUpdate(asset.url, asset.name);
+      if (!mounted) return;
+      setState(() => _note = '已下载到 ${saved.path}');
+      await _reveal(saved.path);
     } on EngineException catch (err) {
       if (!mounted) return;
       setState(() => _note = err.message);
@@ -692,6 +738,29 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Text(
         label,
         style: TextStyle(color: selected ? InkColors.cinnabar : InkColors.dim),
+      ),
+    );
+  }
+}
+
+/// The update-proxy field. An empty value means 127.0.0.1:7897; the default
+/// is only the gray hint, not the field's text.
+class UpdateProxyField extends StatelessWidget {
+  const UpdateProxyField({required this.controller, this.onSubmitted, super.key});
+
+  final TextEditingController controller;
+  final ValueChanged<String>? onSubmitted;
+
+  static const hint = '127.0.0.1:7897';
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: controller,
+      onSubmitted: onSubmitted,
+      decoration: const InputDecoration(
+        hintText: hint,
+        hintStyle: TextStyle(color: InkColors.mute),
       ),
     );
   }

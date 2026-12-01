@@ -4,10 +4,13 @@ import (
 	"context"
 	"math/rand"
 	"net/http"
+	"net/url"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
 
+	"github.com/bingking148/JMComicReaderProject/engine/internal/config"
 	"github.com/bingking148/JMComicReaderProject/engine/internal/library"
 	"github.com/bingking148/JMComicReaderProject/engine/internal/transfer"
 	"github.com/bingking148/JMComicReaderProject/engine/internal/updatecheck"
@@ -255,17 +258,59 @@ func (a *App) SimilarBooks() ([]library.Comic, error) {
 // SetUpdateSource points the release check at a chosen URL. Tests use a local server.
 func (a *App) SetUpdateSource(rawURL string, client *http.Client) {
 	a.releaseURL = rawURL
-	if client != nil {
-		a.releaseClient = client
+	a.releaseClient = client
+	a.releasePinned = client != nil
+}
+
+func (a *App) updateClient() *http.Client {
+	if a.releasePinned && a.releaseClient != nil {
+		return a.releaseClient
 	}
+	return updatecheck.NewClient(config.EffectiveUpdateProxy(a.Config.Get().UpdateProxy))
 }
 
 func (a *App) CheckAppUpdate(ctx context.Context) (updatecheck.Info, error) {
-	info, err := updatecheck.Fetch(ctx, a.releaseClient, a.releaseURL, version.Current)
+	info, err := updatecheck.Fetch(ctx, a.updateClient(), a.releaseURL, version.Current)
 	if err != nil {
 		return updatecheck.Info{}, &StatusError{Code: 502, Msg: err.Error()}
 	}
 	return info, nil
+}
+
+// StartAppDownload fetches one release asset through the update proxy.
+func (a *App) StartAppDownload(rawURL, name string) error {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" || !updatecheck.AllowedAssetHost(parsed.Host) {
+		return &StatusError{Code: 400, Msg: "只能下载这个仓库发布页上的安装包"}
+	}
+	a.dlMu.Lock()
+	if a.dl.Running {
+		a.dlMu.Unlock()
+		return &StatusError{Code: 400, Msg: "正在下载安装包"}
+	}
+	a.dl = updatecheck.DownloadState{Running: true, Message: "正在下载"}
+	a.dlMu.Unlock()
+	client := a.updateClient()
+	dir := filepath.Join(a.DataDir, "updates")
+	go func() {
+		saved, err := updatecheck.DownloadAsset(context.Background(), client, rawURL, dir, name)
+		a.dlMu.Lock()
+		defer a.dlMu.Unlock()
+		a.dl = saved
+		a.dl.Running = false
+		a.dl.Finished = true
+		if err != nil {
+			a.dl.Error = err.Error()
+			a.dl.Message = err.Error()
+		}
+	}()
+	return nil
+}
+
+func (a *App) AppDownload() updatecheck.DownloadState {
+	a.dlMu.Lock()
+	defer a.dlMu.Unlock()
+	return a.dl
 }
 
 func (a *App) StartSync() (transfer.Offer, error) {
