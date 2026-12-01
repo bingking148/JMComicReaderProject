@@ -10,12 +10,13 @@ val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
     ?: (project.findProperty("ANDROID_KEYSTORE_PASSWORD") as String?)
 val keyAliasName = System.getenv("ANDROID_KEY_ALIAS")
     ?: (project.findProperty("ANDROID_KEY_ALIAS") as String?)
-val keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+// Named so it does not clash with SigningConfig.keyPassword inside create("release").
+val signingKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
     ?: (project.findProperty("ANDROID_KEY_PASSWORD") as String?)
 val hasReleaseKey = !keystorePath.isNullOrBlank() &&
     !keystorePassword.isNullOrBlank() &&
     !keyAliasName.isNullOrBlank() &&
-    !keyPassword.isNullOrBlank()
+    !signingKeyPassword.isNullOrBlank()
 
 android {
     namespace = "app.jmcomic.reader.jm_comic_reader"
@@ -45,11 +46,18 @@ android {
 
     signingConfigs {
         if (hasReleaseKey) {
+            // Resolve the secrets before entering the SigningConfig lambda.
+            // Inside create(), an unqualified keyPassword binds to the
+            // receiver's still-null property, and !! throws.
+            val storePath = keystorePath!!
+            val storePass = keystorePassword!!
+            val aliasName = keyAliasName!!
+            val keyPass = signingKeyPassword!!
             create("release") {
-                storeFile = file(keystorePath!!)
-                storePassword = keystorePassword!!
-                keyAlias = keyAliasName!!
-                this.keyPassword = keyPassword!!
+                storeFile = file(storePath)
+                storePassword = storePass
+                keyAlias = aliasName
+                keyPassword = keyPass
             }
         }
     }
