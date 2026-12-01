@@ -7,8 +7,11 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../engine/client.dart';
 import '../engine/models.dart';
+import '../engine/network.dart';
 import '../session.dart';
 import '../theme.dart';
+import 'stats.dart';
+import 'sync.dart';
 import 'widgets.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -243,7 +246,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ? _storage.comicsDir
         : settings.dataDir;
     final version = settings.productVersion.isEmpty
-        ? '2.2.0'
+        ? '2.3.0'
         : settings.productVersion;
     return SafeArea(
       child: ListView(
@@ -398,6 +401,31 @@ class _SettingsPageState extends State<SettingsPage> {
               Text('${settings.concurrency}'),
             ],
           ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('只在 Wi-Fi 下载'),
+            subtitle: Text(
+              Platform.isAndroid
+                  ? '打开后，移动网络下会暂停队列，连上 Wi-Fi 或以太网再继续。'
+                  : '这台电脑连着网络就会下载。同一设置在手机上会避开移动数据。',
+              style: const TextStyle(color: InkColors.mute, fontSize: 12),
+            ),
+            value: settings.wifiOnly,
+            activeThumbColor: InkColors.cinnabar,
+            onChanged: (value) async {
+              final session = SessionScope.of(context);
+              await _save(settings.copyWith(
+                apiDomains: _lines(_api),
+                imageDomains: _lines(_images),
+                httpProxy: _proxy.text.trim(),
+                wifiOnly: value,
+              ));
+              if (!mounted) return;
+              final onWifi = await DeviceNetwork.unmetered();
+              await session.api.setNetwork(wifiOnly: value, onWifi: onWifi);
+              await session.reportNetwork(force: true);
+            },
+          ),
           const SizedBox(height: 8),
           const SectionLabel('阅读'),
           const SizedBox(height: 4),
@@ -413,6 +441,7 @@ class _SettingsPageState extends State<SettingsPage> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('阅读时保持屏幕常亮'),
+            subtitle: const Text('只在打开漫画时生效，离开阅读会关掉。', style: TextStyle(color: InkColors.mute, fontSize: 12)),
             value: settings.keepScreenOn,
             activeThumbColor: InkColors.cinnabar,
             onChanged: (value) => _save(
@@ -423,6 +452,33 @@ class _SettingsPageState extends State<SettingsPage> {
                 keepAwake: value ? 'on' : 'off',
               ),
             ),
+          ),
+          if (Platform.isAndroid)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('音量键翻页'),
+              subtitle: const Text('只在阅读时生效。电脑上没有这个开关。', style: TextStyle(color: InkColors.mute, fontSize: 12)),
+              value: settings.volumeKeys,
+              activeThumbColor: InkColors.cinnabar,
+              onChanged: (value) => _save(settings.copyWith(
+                apiDomains: _lines(_api),
+                imageDomains: _lines(_images),
+                volumeKeys: value,
+              )),
+            ),
+          const SizedBox(height: 8),
+          const SectionLabel('这台设备'),
+          Wrap(
+            children: [
+              TextButton(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StatsPage())),
+                child: const Text('阅读统计'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SyncPage())),
+                child: const Text('局域网同步书架'),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
           const SectionLabel('连接'),
@@ -512,6 +568,10 @@ class _SettingsPageState extends State<SettingsPage> {
           const SectionLabel('关于'),
           const SizedBox(height: 8),
           Text('JMComicReader $version', style: const TextStyle(fontSize: 16)),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(onPressed: () => _checkUpdate(version), child: const Text('检查更新')),
+          ),
           const SizedBox(height: 4),
           const Text(
             '开源项目',
@@ -558,6 +618,34 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ),
     );
+  }
+
+  Future<void> _checkUpdate(String version) async {
+    try {
+      final info = await SessionScope.of(context).api.appUpdate();
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(info.available ? '有新版本 ${info.latest}' : '已是最新'),
+          content: Text(info.available ? '当前是 $version。发布页可以下载新的安装包。' : '当前是 ${info.current.isEmpty ? version : info.current}。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭')),
+            if (info.available && info.url.isNotEmpty)
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(context);
+                  _open(info.url);
+                },
+                child: const Text('打开发布页'),
+              ),
+          ],
+        ),
+      );
+    } on EngineException catch (err) {
+      if (!mounted) return;
+      setState(() => _note = err.message);
+    }
   }
 
   Future<void> _open(String url) {

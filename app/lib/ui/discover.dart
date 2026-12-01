@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../engine/client.dart';
 import '../engine/models.dart';
+import '../reader/reader_screen.dart';
 import '../session.dart';
 import '../theme.dart';
 import 'detail.dart';
+import 'history.dart';
 import 'search.dart';
 import 'widgets.dart';
 
@@ -19,7 +21,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
   final _query = TextEditingController();
   DiscoverFeed? _feed;
   List<String> _recent = const [];
-  List<Comic> _continue = const [];
+  HistoryEntry? _continue;
+  List<Comic> _similar = const [];
   String? _error;
   bool _loading = true;
 
@@ -35,28 +38,62 @@ class _DiscoverPageState extends State<DiscoverPage> {
       _loading = true;
       _error = null;
     });
+    DiscoverFeed? feed;
+    String? error;
     try {
-      final results = await Future.wait<Object>([
-        session.api.discover(),
-        session.api.recentSearches(),
-        session.api.library(),
-      ]);
-      final library = results[2] as List<Comic>;
-      library.sort((a, b) => b.lastRead.compareTo(a.lastRead));
-      if (!mounted) return;
-      setState(() {
-        _feed = results[0] as DiscoverFeed;
-        _recent = results[1] as List<String>;
-        _continue = library.where((comic) => comic.lastRead.isNotEmpty).take(8).toList();
-        _loading = false;
-      });
+      feed = await session.api.discover();
     } on EngineException catch (err) {
-      if (!mounted) return;
-      setState(() {
-        _error = err.message;
-        _loading = false;
-      });
+      error = err.message;
     }
+    var recent = const <String>[];
+    HistoryEntry? cont;
+    var similar = const <Comic>[];
+    try {
+      recent = await session.api.recentSearches();
+      cont = await session.api.continueReading();
+      similar = await session.api.similar();
+    } on EngineException catch (err) {
+      error ??= err.message;
+    }
+    if (!mounted) return;
+    setState(() {
+      _feed = feed;
+      _recent = recent;
+      _continue = cont;
+      _similar = similar;
+      _loading = false;
+      _error = error;
+    });
+  }
+
+  Future<void> _random() async {
+    final session = SessionScope.of(context);
+    try {
+      final comic = await session.api.randomBook();
+      if (!mounted) return;
+      _openLocal(comic);
+      return;
+    } on EngineException catch (err) {
+      final feed = _feed;
+      final pool = <Summary>[...?feed?.latest, ...?feed?.mostFavorited];
+      if (!mounted) return;
+      if (pool.isEmpty) {
+        setState(() => _error = err.message);
+        return;
+      }
+      final item = pool[DateTime.now().microsecond % pool.length];
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetailPage(id: item.id)));
+    }
+  }
+
+  void _openLocal(Comic comic) {
+    if (comic.pages > 0) {
+      Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ReaderScreen(albumId: comic.id, initialChapterId: comic.chapterId),
+      ));
+      return;
+    }
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetailPage(id: comic.id)));
   }
 
   void _submit(String raw) {
@@ -108,8 +145,20 @@ class _DiscoverPageState extends State<DiscoverPage> {
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerLeft,
-              child: TextButton(onPressed: () => _submit(_query.text), child: const Text('检索')),
+              child: Wrap(
+                spacing: 8,
+                children: [
+                  TextButton(onPressed: () => _submit(_query.text), child: const Text('检索')),
+                  TextButton(onPressed: _random, child: const Text('随机一本')),
+                ],
+              ),
             ),
+            if (_continue != null) ...[
+              const SizedBox(height: 8),
+              const SectionLabel('继续阅读'),
+              const SizedBox(height: 8),
+              _continueCard(_continue!),
+            ],
             if (_loading) const Padding(padding: EdgeInsets.only(top: 28), child: ProgressRule(value: 0)),
             if (_error != null) ...[
               const SizedBox(height: 18),
@@ -166,15 +215,17 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 children: [for (final item in _recent) TextButton(onPressed: () => _submit(item), child: Text(item))],
               ),
             ],
-            if (_continue.isNotEmpty) ...[
+            if (_similar.isNotEmpty) ...[
               const SizedBox(height: 20),
-              const SectionLabel('接着读'),
+              const SectionLabel('读过这些之后'),
               const SizedBox(height: 12),
               _comicRail(
-                _continue
-                    .map((comic) => Summary(id: comic.id, title: comic.title, author: comic.author))
-                    .toList(),
-                covers: {for (final comic in _continue) comic.id: comic.coverPath},
+                _similar.map((comic) => Summary(id: comic.id, title: comic.title, author: comic.author)).toList(),
+                covers: {for (final comic in _similar) comic.id: comic.coverPath},
+                onTap: (item) {
+                  final comic = _similar.firstWhere((comic) => comic.id == item.id);
+                  _openLocal(comic);
+                },
               ),
             ],
           ],
@@ -204,7 +255,42 @@ class _DiscoverPageState extends State<DiscoverPage> {
     );
   }
 
-  Widget _comicRail(List<Summary> items, {Map<int, String> covers = const {}}) {
+  Widget _continueCard(HistoryEntry item) {
+    return Material(
+      color: InkColors.raised,
+      child: InkWell(
+        onTap: () => Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => ReaderScreen(albumId: item.albumId, initialChapterId: item.chapterId),
+        )),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 18)),
+                    const SizedBox(height: 4),
+                    Text(
+                      item.finished ? '已读完' : readingPlace(item.page),
+                      style: const TextStyle(color: InkColors.mute),
+                    ),
+                  ],
+                ),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HistoryPage())),
+                child: const Text('阅读记录'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _comicRail(List<Summary> items, {Map<int, String> covers = const {}, void Function(Summary item)? onTap}) {
     return SizedBox(
       height: 230,
       child: ListView.separated(
@@ -218,7 +304,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
             child: ComicTile(
               summary: item,
               coverPath: covers[item.id],
-              onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetailPage(id: item.id))),
+              onTap: () {
+                if (onTap != null) {
+                  onTap(item);
+                  return;
+                }
+                Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetailPage(id: item.id)));
+              },
             ),
           );
         },

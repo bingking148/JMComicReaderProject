@@ -178,7 +178,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     };
     SystemChrome.setPreferredOrientations(orientations);
     unawaited(_wake(_awake));
-    unawaited(_volumeKeys(true));
+    unawaited(_volumeKeys(SessionScope.of(context).settings.volumeKeys));
     _armGlide();
   }
 

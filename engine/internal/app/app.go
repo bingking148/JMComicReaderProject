@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bingking148/JMComicReaderProject/engine/internal/config"
@@ -22,6 +23,7 @@ import (
 	"github.com/bingking148/JMComicReaderProject/engine/internal/httpapi"
 	"github.com/bingking148/JMComicReaderProject/engine/internal/jm"
 	"github.com/bingking148/JMComicReaderProject/engine/internal/library"
+	"github.com/bingking148/JMComicReaderProject/engine/internal/transfer"
 	"github.com/bingking148/JMComicReaderProject/engine/internal/version"
 )
 
@@ -36,14 +38,19 @@ func (e *StatusError) StatusCode() int { return e.Code }
 
 // App is the composition root shared by desktop and mobile.
 type App struct {
-	DataDir   string
-	Config    *config.Store
-	Library   *library.Store
-	Downloads *download.Manager
-	Covers    *cover.Cache
-	Catalog   download.Catalog
-	client    *jm.Client
-	comics    string
+	DataDir       string
+	Config        *config.Store
+	Library       *library.Store
+	Downloads     *download.Manager
+	Covers        *cover.Cache
+	Catalog       download.Catalog
+	Sync          *transfer.Service
+	client        *jm.Client
+	comics        string
+	releaseClient *http.Client
+	releaseURL    string
+	netMu         sync.Mutex
+	onWifi        bool
 }
 
 // Instance is a running localhost server.
@@ -95,13 +102,16 @@ func open(dataDir string, cat download.Catalog) (*App, error) {
 		return nil, err
 	}
 	a := &App{
-		DataDir: dataDir,
-		Config:  cfg,
-		Library: lib,
-		Covers:  covers,
-		Catalog: cat,
-		client:  client,
-		comics:  comics,
+		DataDir:       dataDir,
+		Config:        cfg,
+		Library:       lib,
+		Covers:        covers,
+		Catalog:       cat,
+		Sync:          transfer.New(lib, comics),
+		client:        client,
+		comics:        comics,
+		releaseClient: &http.Client{Timeout: 12 * time.Second},
+		onWifi:        true,
 	}
 	a.Downloads = download.New(comics, cat, lib, func() int {
 		return a.Config.Get().Concurrency
@@ -230,6 +240,13 @@ func (a *App) UpdateSettings(in config.Settings) (config.Public, error) {
 		a.client.SetImageDomains(next.ImageDomains)
 		a.client.SetRetry(next.Retry)
 		a.client.SetProxy(next.HTTPProxy)
+	}
+	if a.Downloads != nil {
+		a.netMu.Lock()
+		onWifi := a.onWifi
+		a.netMu.Unlock()
+		wifiOnly := next.WifiOnly != nil && *next.WifiOnly
+		a.Downloads.SetPolicy(wifiOnly, onWifi)
 	}
 	return a.public(next), nil
 }
@@ -573,6 +590,7 @@ func (a *App) Reader(id int64) (library.ReaderDoc, error) {
 	if c.Page < 1 {
 		c.Page = 1
 	}
+	_ = a.Library.TouchReading(c.ID)
 	return library.ReaderDoc{
 		ID: c.ID, Title: c.Title, Chapters: chapters,
 		Progress: library.Progress{ChapterID: c.ChapterID, Page: c.Page, Offset: c.ScrollOffset},
@@ -581,10 +599,26 @@ func (a *App) Reader(id int64) (library.ReaderDoc, error) {
 }
 
 func (a *App) SaveProgress(id int64, p library.Progress) error {
+	if !p.Finished {
+		p.Finished = a.atEnd(id, p)
+	}
 	if err := a.Library.SaveProgress(id, p); err != nil {
 		return &StatusError{Code: 404, Msg: err.Error()}
 	}
 	return nil
+}
+
+func (a *App) atEnd(id int64, p library.Progress) bool {
+	comic, err := a.Library.Get(id)
+	if err != nil || comic.Dir == "" {
+		return false
+	}
+	chapters := library.ScanComic(comic.Dir, library.ReadInfo(comic.Dir))
+	if len(chapters) == 0 {
+		return false
+	}
+	last := chapters[len(chapters)-1]
+	return p.ChapterID == last.ID && len(last.Pages) > 0 && p.Page >= len(last.Pages)
 }
 
 func (a *App) Rescan() (int, error) {

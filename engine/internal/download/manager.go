@@ -27,14 +27,16 @@ type Catalog interface {
 // Manager runs a queue of album downloads. Image fetches inside one album
 // share a worker pool; albums themselves run one at a time so progress stays readable.
 type Manager struct {
-	mu      sync.Mutex
-	jobs    map[int64]*running
-	order   []int64
-	active  bool
-	cat     Catalog
-	lib     *library.Store
-	root    string
-	workers func() int
+	mu       sync.Mutex
+	jobs     map[int64]*running
+	order    []int64
+	active   bool
+	cat      Catalog
+	lib      *library.Store
+	root     string
+	workers  func() int
+	wifiOnly bool
+	onWifi   bool
 }
 
 type running struct {
@@ -53,7 +55,7 @@ func New(root string, cat Catalog, lib *library.Store, workers func() int) *Mana
 	}
 	if jobs, err := lib.ListJobs(); err == nil {
 		for _, j := range jobs {
-			if j.Status == "running" || j.Status == "queued" {
+			if j.Status == "running" || j.Status == "queued" || j.Status == "held" {
 				j.Status = "paused"
 				if j.Message == "" {
 					j.Message = "上次未完成，可以继续"
@@ -63,6 +65,7 @@ func New(root string, cat Catalog, lib *library.Store, workers func() int) *Mana
 			m.jobs[j.AlbumID] = &running{Job: j}
 			m.order = append(m.order, j.AlbumID)
 		}
+		m.persistOrder()
 	}
 	return m
 }
@@ -79,11 +82,20 @@ func (m *Manager) List() []library.Job {
 	return out
 }
 
-// Start queues an album. restart drops finished pages and downloads again.
+// Start queues an album at the front. restart drops finished pages and downloads again.
 func (m *Manager) Start(albumID int64, title string, restart bool) library.Job {
+	return m.enqueue(albumID, title, restart, true)
+}
+
+// Enqueue adds an album at the back of the queue and leaves completed pages in place.
+func (m *Manager) Enqueue(albumID int64, title string) library.Job {
+	return m.enqueue(albumID, title, false, false)
+}
+
+func (m *Manager) enqueue(albumID int64, title string, restart, front bool) library.Job {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if j, ok := m.jobs[albumID]; ok && (j.Status == "running" || j.Status == "queued") {
+	if j, ok := m.jobs[albumID]; ok && (j.Status == "running" || j.Status == "queued" || j.Status == "held") {
 		return j.Job
 	}
 	if restart {
@@ -102,18 +114,92 @@ func (m *Manager) Start(albumID int64, title string, restart bool) library.Job {
 	}
 	m.jobs[albumID] = &running{Job: job}
 	if !contains(m.order, albumID) {
-		m.order = append([]int64{albumID}, m.order...)
+		if front {
+			m.order = append([]int64{albumID}, m.order...)
+		} else {
+			m.order = append(m.order, albumID)
+		}
 	}
 	_ = m.lib.SaveJob(job)
+	m.persistOrder()
 	m.kick()
-	return job
+	return m.jobs[albumID].Job
+}
+
+// Reorder puts the listed albums first and keeps any unnamed jobs after them.
+func (m *Manager) Reorder(ids []int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seen := map[int64]bool{}
+	var next []int64
+	for _, id := range ids {
+		if _, ok := m.jobs[id]; ok && !seen[id] {
+			next = append(next, id)
+			seen[id] = true
+		}
+	}
+	for _, id := range m.order {
+		if !seen[id] {
+			next = append(next, id)
+		}
+	}
+	m.order = next
+	m.persistOrder()
+}
+
+// SetPolicy holds the queue when downloads are limited to Wi-Fi and the device is not on Wi-Fi.
+// onWifi should be true for an unmetered network, including ethernet.
+func (m *Manager) SetPolicy(wifiOnly, onWifi bool) {
+	m.mu.Lock()
+	m.wifiOnly = wifiOnly
+	m.onWifi = onWifi
+	var cancel []context.CancelFunc
+	if m.blocked() {
+		for _, job := range m.jobs {
+			if job.Status != "running" && job.Status != "queued" {
+				continue
+			}
+			job.Status = "held"
+			job.Message = "等待 Wi-Fi"
+			if job.cancel != nil {
+				cancel = append(cancel, job.cancel)
+			}
+			_ = m.lib.SaveJob(job.Job)
+		}
+		m.mu.Unlock()
+		for _, fn := range cancel {
+			fn()
+		}
+		return
+	}
+	for _, job := range m.jobs {
+		if job.Status == "held" {
+			job.Status = "queued"
+			job.Message = "等待下载"
+			_ = m.lib.SaveJob(job.Job)
+		}
+	}
+	m.kick()
+	m.mu.Unlock()
+}
+
+func (m *Manager) blocked() bool {
+	return m.wifiOnly && !m.onWifi
+}
+
+func (m *Manager) persistOrder() {
+	pos := make(map[int64]int, len(m.order))
+	for i, id := range m.order {
+		pos[id] = i
+	}
+	_ = m.lib.SaveQueuePositions(pos)
 }
 
 func (m *Manager) Pause(id int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	j, ok := m.jobs[id]
-	if !ok || (j.Status != "running" && j.Status != "queued") {
+	if !ok || (j.Status != "running" && j.Status != "queued" && j.Status != "held") {
 		return fmt.Errorf("没有正在进行的下载")
 	}
 	j.Status = "paused"
@@ -190,8 +276,60 @@ func (m *Manager) Cancel(id int64) {
 	}
 }
 
+// PauseAll pauses every running, queued, or Wi-Fi-held job.
+func (m *Manager) PauseAll() {
+	m.mu.Lock()
+	var cancel []context.CancelFunc
+	for _, job := range m.jobs {
+		if job.Status != "running" && job.Status != "queued" && job.Status != "held" {
+			continue
+		}
+		job.Status = "paused"
+		job.Message = "已暂停"
+		if job.cancel != nil {
+			cancel = append(cancel, job.cancel)
+		}
+		_ = m.lib.SaveJob(job.Job)
+	}
+	m.mu.Unlock()
+	for _, fn := range cancel {
+		fn()
+	}
+}
+
+// ResumeAll queues paused, held, and incomplete jobs again.
+func (m *Manager) ResumeAll() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, id := range m.order {
+		job := m.jobs[id]
+		if job == nil {
+			continue
+		}
+		if job.Status != "paused" && job.Status != "held" && job.Status != "error" {
+			continue
+		}
+		job.Status = "queued"
+		job.Error = ""
+		job.Message = "等待继续"
+		_ = m.lib.SaveJob(job.Job)
+	}
+	m.kick()
+}
+
 func (m *Manager) kick() {
 	if m.active {
+		return
+	}
+	if m.blocked() {
+		for _, id := range m.order {
+			job := m.jobs[id]
+			if job != nil && job.Status == "queued" {
+				job.Status = "held"
+				job.Message = "等待 Wi-Fi"
+				_ = m.lib.SaveJob(job.Job)
+			}
+		}
 		return
 	}
 	var next *running
@@ -413,7 +551,7 @@ feed:
 		errText = message
 	}
 	m.mu.Lock()
-	if job.Status == "paused" || job.Status == "canceled" {
+	if job.Status == "paused" || job.Status == "canceled" || job.Status == "held" {
 		m.mu.Unlock()
 		return
 	}
@@ -441,7 +579,7 @@ func mapStatus(jobStatus string) string {
 func (m *Manager) update(job *running, done, total int, message string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if job.Status == "paused" || job.Status == "canceled" {
+	if job.Status == "paused" || job.Status == "canceled" || job.Status == "held" {
 		return
 	}
 	job.Done = done
@@ -458,7 +596,7 @@ func (m *Manager) fail(ctx context.Context, job *running, err error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if job.Status == "paused" || job.Status == "canceled" {
+	if job.Status == "paused" || job.Status == "canceled" || job.Status == "held" {
 		return
 	}
 	job.Status = "error"

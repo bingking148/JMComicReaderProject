@@ -32,6 +32,12 @@ type Settings struct {
 	KeepScreenOn *bool `json:"keepScreenOn,omitempty"`
 	// HTTPProxy is optional. Empty means a direct connection.
 	HTTPProxy string `json:"httpProxy,omitempty"`
+	// WifiOnly holds the download queue unless the device reports an unmetered network.
+	// Nil means the user has not asked for it.
+	WifiOnly *bool `json:"wifiOnly,omitempty"`
+	// VolumeKeys turns Android volume buttons into page turns while a book is open.
+	// Nil means on. Desktop builds ignore the value.
+	VolumeKeys *bool `json:"volumeKeys,omitempty"`
 }
 
 // Public is what the UI is allowed to see and edit. DataDir and the product
@@ -186,6 +192,12 @@ func sanitize(in Settings) Settings {
 	if in.KeepScreenOn == nil {
 		in.KeepScreenOn = boolPtr(true)
 	}
+	if in.WifiOnly == nil {
+		in.WifiOnly = boolPtr(false)
+	}
+	if in.VolumeKeys == nil {
+		in.VolumeKeys = boolPtr(true)
+	}
 	in.HTTPProxy = NormalizeProxy(in.HTTPProxy)
 	return in
 }
@@ -238,6 +250,12 @@ func clone(s Settings) Settings {
 	out.ImageDomains = append([]string{}, s.ImageDomains...)
 	if s.KeepScreenOn != nil {
 		out.KeepScreenOn = boolPtr(*s.KeepScreenOn)
+	}
+	if s.WifiOnly != nil {
+		out.WifiOnly = boolPtr(*s.WifiOnly)
+	}
+	if s.VolumeKeys != nil {
+		out.VolumeKeys = boolPtr(*s.VolumeKeys)
 	}
 	return out
 }

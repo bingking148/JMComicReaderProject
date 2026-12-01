@@ -228,6 +228,9 @@ class Comic {
     this.status = '',
     this.chapterId = '',
     this.page = 1,
+    this.localTags = const [],
+    this.collections = const [],
+    this.finished = false,
   });
 
   final int id;
@@ -243,6 +246,9 @@ class Comic {
   final String status;
   final String chapterId;
   final int page;
+  final List<String> localTags;
+  final List<String> collections;
+  final bool finished;
 
   factory Comic.fromJson(Map<String, dynamic> json) => Comic(
     id: asInt(json['id']),
@@ -258,6 +264,9 @@ class Comic {
     status: (json['status'] ?? '') as String,
     chapterId: (json['chapterId'] ?? '') as String,
     page: asInt(json['page']) == 0 ? 1 : asInt(json['page']),
+    localTags: stringList(json['localTags']),
+    collections: stringList(json['collections']),
+    finished: json['finished'] == true,
   );
 }
 
@@ -340,6 +349,8 @@ class Settings {
     this.stripSpeed = 0,
     this.keepScreenOn = true,
     this.httpProxy = '',
+    this.wifiOnly = false,
+    this.volumeKeys = true,
     this.dataDir = '',
     this.productVersion = '',
   });
@@ -361,6 +372,8 @@ class Settings {
   final double stripSpeed;
   final bool keepScreenOn;
   final String httpProxy;
+  final bool wifiOnly;
+  final bool volumeKeys;
   final String dataDir;
   final String productVersion;
 
@@ -387,6 +400,8 @@ class Settings {
     double? stripSpeed,
     bool? keepScreenOn,
     String? httpProxy,
+    bool? wifiOnly,
+    bool? volumeKeys,
   }) {
     return Settings(
       apiDomains: apiDomains ?? this.apiDomains,
@@ -406,6 +421,8 @@ class Settings {
       stripSpeed: stripSpeed ?? this.stripSpeed,
       keepScreenOn: keepScreenOn ?? this.keepScreenOn,
       httpProxy: httpProxy ?? this.httpProxy,
+      wifiOnly: wifiOnly ?? this.wifiOnly,
+      volumeKeys: volumeKeys ?? this.volumeKeys,
       dataDir: dataDir,
       productVersion: productVersion,
     );
@@ -431,6 +448,8 @@ class Settings {
     stripSpeed: (json['stripSpeed'] as num?)?.toDouble() ?? 0,
     keepScreenOn: json['keepScreenOn'] != false,
     httpProxy: (json['httpProxy'] ?? '') as String,
+    wifiOnly: json['wifiOnly'] == true,
+    volumeKeys: json['volumeKeys'] != false,
     dataDir: (json['dataDir'] ?? '') as String,
     productVersion: (json['productVersion'] ?? '') as String,
   );
@@ -453,6 +472,8 @@ class Settings {
     'stripSpeed': stripSpeed,
     'keepScreenOn': keepScreenOn,
     'httpProxy': httpProxy,
+    'wifiOnly': wifiOnly,
+    'volumeKeys': volumeKeys,
     'dataDir': dataDir,
     'productVersion': productVersion,
   };
@@ -583,4 +604,255 @@ String formatBytes(int bytes) {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
   return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+}
+
+String readingPlace(int page) => '第 $page 页';
+
+String readingDuration(int seconds) {
+  if (seconds < 60) return '$seconds 秒';
+  final minutes = seconds ~/ 60;
+  if (minutes < 60) return '$minutes 分钟';
+  final hours = minutes ~/ 60;
+  final rest = minutes % 60;
+  if (rest == 0) return '$hours 小时';
+  return '$hours 小时 $rest 分钟';
+}
+
+class HistoryEntry {
+  const HistoryEntry({
+    required this.albumId,
+    required this.title,
+    this.author = '',
+    this.chapterId = '',
+    this.page = 1,
+    this.offset = 0,
+    this.openedAt = '',
+    this.finished = false,
+    this.coverPath = '',
+  });
+
+  final int albumId;
+  final String title;
+  final String author;
+  final String chapterId;
+  final int page;
+  final double offset;
+  final String openedAt;
+  final bool finished;
+  final String coverPath;
+
+  factory HistoryEntry.fromJson(Map<String, dynamic> json) => HistoryEntry(
+    albumId: asInt(json['albumId']),
+    title: (json['title'] ?? '') as String,
+    author: (json['author'] ?? '') as String,
+    chapterId: '${json['chapterId'] ?? ''}',
+    page: asInt(json['page']) == 0 ? 1 : asInt(json['page']),
+    offset: (json['offset'] as num?)?.toDouble() ?? 0,
+    openedAt: (json['openedAt'] ?? '') as String,
+    finished: json['finished'] == true,
+    coverPath: (json['coverPath'] ?? '') as String,
+  );
+}
+
+class ReadingStats {
+  const ReadingStats({
+    this.finished = 0,
+    this.pagesRead = 0,
+    this.seconds = 0,
+    this.opened = 0,
+    this.windowDays = 7,
+    this.windowPages = 0,
+    this.windowSeconds = 0,
+    this.windowFinished = 0,
+  });
+
+  final int finished;
+  final int pagesRead;
+  final int seconds;
+  final int opened;
+  final int windowDays;
+  final int windowPages;
+  final int windowSeconds;
+  final int windowFinished;
+
+  factory ReadingStats.fromJson(Map<String, dynamic> json) => ReadingStats(
+    finished: asInt(json['finished']),
+    pagesRead: asInt(json['pagesRead']),
+    seconds: asInt(json['seconds']),
+    opened: asInt(json['opened']),
+    windowDays: asInt(json['windowDays']) == 0 ? 7 : asInt(json['windowDays']),
+    windowPages: asInt(json['windowPages']),
+    windowSeconds: asInt(json['windowSeconds']),
+    windowFinished: asInt(json['windowFinished']),
+  );
+}
+
+class TagCount {
+  const TagCount({required this.tag, required this.count});
+  final String tag;
+  final int count;
+
+  factory TagCount.fromJson(Map<String, dynamic> json) =>
+      TagCount(tag: (json['tag'] ?? '') as String, count: asInt(json['count']));
+}
+
+class Shelf {
+  const Shelf({required this.id, required this.name, this.albumIds = const []});
+  final int id;
+  final String name;
+  final List<int> albumIds;
+
+  factory Shelf.fromJson(Map<String, dynamic> json) => Shelf(
+    id: asInt(json['id']),
+    name: (json['name'] ?? '') as String,
+    albumIds: (json['albumIds'] as List<dynamic>? ?? const []).map(asInt).toList(),
+  );
+}
+
+class UpdateReport {
+  const UpdateReport({
+    required this.albumId,
+    this.title = '',
+    this.localChapters = 0,
+    this.remoteChapters = 0,
+    this.newChapters = const [],
+    this.missingPages = 0,
+    this.hasUpdate = false,
+    this.error = '',
+  });
+
+  final int albumId;
+  final String title;
+  final int localChapters;
+  final int remoteChapters;
+  final List<String> newChapters;
+  final int missingPages;
+  final bool hasUpdate;
+  final String error;
+
+  factory UpdateReport.fromJson(Map<String, dynamic> json) => UpdateReport(
+    albumId: asInt(json['albumId']),
+    title: (json['title'] ?? '') as String,
+    localChapters: asInt(json['localChapters']),
+    remoteChapters: asInt(json['remoteChapters']),
+    newChapters: stringList(json['newChapters']),
+    missingPages: asInt(json['missingPages']),
+    hasUpdate: json['hasUpdate'] == true,
+    error: (json['error'] ?? '') as String,
+  );
+}
+
+class DownloadBatch {
+  const DownloadBatch({this.items = const [], this.skipped = const []});
+  final List<Job> items;
+  final List<int> skipped;
+
+  factory DownloadBatch.fromJson(Map<String, dynamic> json) => DownloadBatch(
+    items: (json['items'] as List<dynamic>? ?? const [])
+        .map((e) => Job.fromJson(e as Map<String, dynamic>))
+        .toList(),
+    skipped: (json['skipped'] as List<dynamic>? ?? const []).map(asInt).toList(),
+  );
+}
+
+class AppRelease {
+  const AppRelease({
+    this.current = '',
+    this.latest = '',
+    this.url = '',
+    this.notes = '',
+    this.available = false,
+  });
+
+  final String current;
+  final String latest;
+  final String url;
+  final String notes;
+  final bool available;
+
+  factory AppRelease.fromJson(Map<String, dynamic> json) => AppRelease(
+    current: (json['current'] ?? '') as String,
+    latest: (json['latest'] ?? '') as String,
+    url: (json['url'] ?? '') as String,
+    notes: (json['notes'] ?? '') as String,
+    available: json['available'] == true,
+  );
+}
+
+class SyncOffer {
+  const SyncOffer({
+    this.active = false,
+    this.code = '',
+    this.port = 0,
+    this.hosts = const [],
+    this.expiresAt = '',
+    this.payload = '',
+    this.qr = '',
+  });
+
+  final bool active;
+  final String code;
+  final int port;
+  final List<String> hosts;
+  final String expiresAt;
+  final String payload;
+  final String qr;
+
+  factory SyncOffer.fromJson(Map<String, dynamic> json) => SyncOffer(
+    active: json['active'] == true,
+    code: (json['code'] ?? '') as String,
+    port: asInt(json['port']),
+    hosts: stringList(json['hosts']),
+    expiresAt: (json['expiresAt'] ?? '') as String,
+    payload: (json['payload'] ?? '') as String,
+    qr: (json['qr'] ?? '') as String,
+  );
+}
+
+class SyncPull {
+  const SyncPull({
+    this.running = false,
+    this.done = 0,
+    this.total = 0,
+    this.added = 0,
+    this.updated = 0,
+    this.message = '',
+    this.error = '',
+    this.finished = false,
+  });
+
+  final bool running;
+  final int done;
+  final int total;
+  final int added;
+  final int updated;
+  final String message;
+  final String error;
+  final bool finished;
+
+  factory SyncPull.fromJson(Map<String, dynamic> json) => SyncPull(
+    running: json['running'] == true,
+    done: asInt(json['done']),
+    total: asInt(json['total']),
+    added: asInt(json['added']),
+    updated: asInt(json['updated']),
+    message: (json['message'] ?? '') as String,
+    error: (json['error'] ?? '') as String,
+    finished: json['finished'] == true,
+  );
+}
+
+/// Parses a pairing card. Both `jmcomic://sync?host=&port=&code=` and
+/// `jmcomic://192.168.1.8:43123?code=246810` are accepted.
+SyncOffer? parseSyncPayload(String raw) {
+  final text = raw.trim();
+  final uri = Uri.tryParse(text);
+  final code = uri?.queryParameters['code'] ?? '';
+  if (uri == null || code.isEmpty) return null;
+  final queryHost = uri.queryParameters['host'] ?? '';
+  final host = queryHost.isNotEmpty ? queryHost : uri.host;
+  final queryPort = int.tryParse(uri.queryParameters['port'] ?? '');
+  final port = queryPort ?? (uri.hasPort ? uri.port : 0);
+  if (host.isEmpty || port <= 0) return null;
+  return SyncOffer(active: true, code: code, port: port, hosts: [host], payload: text);
 }

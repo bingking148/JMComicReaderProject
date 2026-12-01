@@ -5,6 +5,7 @@ go 1.22.0
 toolchain go1.22.2
 
 require (
+	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	golang.org/x/image v0.23.0
 	golang.org/x/mobile v0.0.0-20250106192035-c31d5b91ecc3
 	modernc.org/sqlite v1.34.5

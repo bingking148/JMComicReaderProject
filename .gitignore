@@ -67,6 +67,11 @@ pdf/
 # Go
 engine/bin/
 
+# Android release key. Never commit this.
+*.jks
+*.keystore
+keystore.properties
+
 # Flutter / engine artifacts
 app/.dart_tool/
 app/.flutter-plugins

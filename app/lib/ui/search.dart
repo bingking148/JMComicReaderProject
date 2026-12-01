@@ -37,6 +37,8 @@ class _SearchPageState extends State<SearchPage> {
   int _total = 0;
   bool _loading = true;
   bool _more = false;
+  bool _picking = false;
+  final Set<int> _picked = {};
   String? _error;
 
   @override
@@ -94,6 +96,15 @@ class _SearchPageState extends State<SearchPage> {
         foregroundColor: InkColors.paper,
         elevation: 0,
         title: Text(widget.title.isNotEmpty ? widget.title : widget.query, style: const TextStyle(fontSize: 18)),
+        actions: [
+          TextButton(
+            onPressed: () => setState(() {
+              _picking = !_picking;
+              if (!_picking) _picked.clear();
+            }),
+            child: Text(_picking ? '完成' : '多选'),
+          ),
+        ],
       ),
       body: Column(
         children: [
@@ -124,9 +135,48 @@ class _SearchPageState extends State<SearchPage> {
           ),
           const Divider(height: 1, color: InkColors.line),
           Expanded(child: _body()),
+          if (_picking)
+            Material(
+              color: InkColors.raised,
+              child: SafeArea(
+                top: false,
+                child: Row(
+                  children: [
+                    const SizedBox(width: 20),
+                    Text('已选 ${_picked.length}', style: const TextStyle(color: InkColors.mute)),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: _picked.isEmpty ? null : _enqueue,
+                      child: const Text('加入下载队列'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );
+  }
+
+  Future<void> _enqueue() async {
+    final session = SessionScope.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final batch = await session.api.enqueue(_picked.toList());
+      await session.refreshJobs();
+      if (!mounted) return;
+      final skipped = batch.skipped.length;
+      messenger.showSnackBar(SnackBar(
+        content: Text(skipped == 0 ? '已加入队列' : '已加入队列，跳过 $skipped 本已下完的'),
+      ));
+      setState(() {
+        _picking = false;
+        _picked.clear();
+      });
+    } on EngineException catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.message);
+    }
   }
 
   Widget _choice(String label, String value, String selected, void Function(String value) assign) {
@@ -164,9 +214,32 @@ class _SearchPageState extends State<SearchPage> {
                 delegate: SliverChildBuilderDelegate(
                   (context, index) {
                     final item = _items[index];
-                    return ComicTile(
-                      summary: item,
-                      onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetailPage(id: item.id))),
+                    final picked = _picked.contains(item.id);
+                    return Stack(
+                      children: [
+                        ComicTile(
+                          summary: item,
+                          onTap: () {
+                            if (_picking) {
+                              setState(() {
+                                if (picked) {
+                                  _picked.remove(item.id);
+                                } else {
+                                  _picked.add(item.id);
+                                }
+                              });
+                              return;
+                            }
+                            Navigator.of(context).push(MaterialPageRoute(builder: (_) => DetailPage(id: item.id)));
+                          },
+                        ),
+                        if (_picking)
+                          Positioned(
+                            right: 8,
+                            top: 8,
+                            child: Icon(picked ? Icons.check_box : Icons.check_box_outline_blank, color: InkColors.paper, size: 18),
+                          ),
+                      ],
                     );
                   },
                   childCount: _items.length,

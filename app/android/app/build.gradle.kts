@@ -4,6 +4,19 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+    ?: (project.findProperty("ANDROID_KEYSTORE_PATH") as String?)
+val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+    ?: (project.findProperty("ANDROID_KEYSTORE_PASSWORD") as String?)
+val keyAliasName = System.getenv("ANDROID_KEY_ALIAS")
+    ?: (project.findProperty("ANDROID_KEY_ALIAS") as String?)
+val keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+    ?: (project.findProperty("ANDROID_KEY_PASSWORD") as String?)
+val hasReleaseKey = !keystorePath.isNullOrBlank() &&
+    !keystorePassword.isNullOrBlank() &&
+    !keyAliasName.isNullOrBlank() &&
+    !keyPassword.isNullOrBlank()
+
 android {
     namespace = "app.jmcomic.reader.jm_comic_reader"
     compileSdk = flutter.compileSdkVersion
@@ -25,16 +38,32 @@ android {
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
         // flag during build.
-        // pubspec version 2.2.0+22000 -> versionName 2.2.0, versionCode 22000
+        // pubspec version 2.3.0+23000 -> versionName 2.3.0, versionCode 23000
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword!!
+                keyAlias = keyAliasName!!
+                this.keyPassword = keyPassword!!
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // CI sets ANDROID_KEYSTORE_* from repository secrets and signs with that
+            // stable key. A local build without those values still uses the debug
+            // key so `flutter run --release` keeps working.
+            signingConfig = if (hasReleaseKey) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

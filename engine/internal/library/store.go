@@ -3,9 +3,9 @@ package library
 import (
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +32,10 @@ type Comic struct {
 	ChapterID    string   `json:"chapterId,omitempty"`
 	Page         int      `json:"page"`
 	ScrollOffset float64  `json:"scrollOffset"`
+	// LocalTags and Collections are the reader's own labels, separate from site tags.
+	LocalTags   []string `json:"localTags,omitempty"`
+	Collections []string `json:"collections,omitempty"`
+	Finished    bool     `json:"finished,omitempty"`
 }
 
 // Job is the persisted download record.
@@ -50,6 +54,8 @@ type Progress struct {
 	ChapterID string  `json:"chapterId"`
 	Page      int     `json:"page"`
 	Offset    float64 `json:"offset"`
+	// Finished is set when the reader is on the last page of the last chapter.
+	Finished bool `json:"finished,omitempty"`
 }
 
 // Store is the local library and download index.
@@ -115,8 +121,45 @@ CREATE TABLE IF NOT EXISTS search_history (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   query TEXT NOT NULL,
   created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reading_history (
+  jm_id INTEGER PRIMARY KEY,
+  title TEXT,
+  chapter_id TEXT,
+  page INTEGER,
+  scroll_offset REAL,
+  opened_at TEXT,
+  finished INTEGER NOT NULL DEFAULT 0,
+  last_tick TEXT
+);
+CREATE TABLE IF NOT EXISTS reading_days (
+  day TEXT PRIMARY KEY,
+  pages INTEGER NOT NULL DEFAULT 0,
+  seconds INTEGER NOT NULL DEFAULT 0,
+  finished INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS local_tags (
+  jm_id INTEGER NOT NULL,
+  tag TEXT NOT NULL,
+  PRIMARY KEY (jm_id, tag)
+);
+CREATE TABLE IF NOT EXISTS collections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS collection_items (
+  collection_id INTEGER NOT NULL,
+  jm_id INTEGER NOT NULL,
+  PRIMARY KEY (collection_id, jm_id)
 );`)
-	return err
+	if err != nil {
+		return err
+	}
+	if err := s.ensureQueuePos(); err != nil {
+		return err
+	}
+	return s.backfillHistory()
 }
 
 func (s *Store) Has(id int64) bool {
@@ -130,7 +173,15 @@ func (s *Store) Get(id int64) (Comic, error) {
 	row := s.db.QueryRow(`SELECT jm_id, title, author, tags, description, favorites, pages,
 		cover_path, comic_dir, download_time, last_read_time, file_size, status,
 		chapter_id, page, scroll_offset FROM comics WHERE jm_id = ?`, id)
-	return scanComic(row)
+	c, err := scanComic(row)
+	if err != nil {
+		return Comic{}, err
+	}
+	decorated := []Comic{c}
+	if err := s.attachLocked(decorated); err != nil {
+		return Comic{}, err
+	}
+	return decorated[0], nil
 }
 
 func (s *Store) List() ([]Comic, error) {
@@ -142,19 +193,27 @@ func (s *Store) List() ([]Comic, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []Comic
 	for rows.Next() {
 		c, err := scanComic(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
 		out = append(out, c)
 	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
 	if out == nil {
 		out = []Comic{}
 	}
-	return out, rows.Err()
+	if err := s.attachLocked(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Store) Upsert(c Comic) error {
@@ -191,29 +250,19 @@ func (s *Store) Upsert(c Comic) error {
 func (s *Store) SaveProgress(id int64, p Progress) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if p.Page < 1 {
-		p.Page = 1
-	}
-	res, err := s.db.Exec(`UPDATE comics SET chapter_id=?, page=?, scroll_offset=?, last_read_time=? WHERE jm_id=?`,
-		p.ChapterID, p.Page, p.Offset, time.Now().Format(time.RFC3339), id)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return errors.New("书架里没有这本漫画")
-	}
-	return nil
+	return s.saveProgressLocked(id, p)
 }
 
 func (s *Store) Delete(id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`DELETE FROM comics WHERE jm_id=?`, id)
-	if err != nil {
+	if err := s.forgetMetaLocked(id); err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`DELETE FROM jobs WHERE jm_id=?`, id)
+	if _, err := s.db.Exec(`DELETE FROM comics WHERE jm_id=?`, id); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM jobs WHERE jm_id=?`, id)
 	return err
 }
 
@@ -221,6 +270,9 @@ func (s *Store) Delete(id int64) error {
 func (s *Store) ForgetComic(id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.forgetMetaLocked(id); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`DELETE FROM comics WHERE jm_id=?`, id)
 	return err
 }
@@ -240,23 +292,59 @@ func (s *Store) SaveJob(j Job) error {
 func (s *Store) ListJobs() ([]Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(`SELECT jm_id, title, status, done, total, message, error FROM jobs ORDER BY updated_at DESC`)
+	rows, err := s.db.Query(`SELECT jm_id, title, status, done, total, message, error, queue_pos, updated_at FROM jobs`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Job
+	type queued struct {
+		job     Job
+		pos     int
+		updated string
+	}
+	var raw []queued
+	allZero := true
 	for rows.Next() {
-		var j Job
-		if err := rows.Scan(&j.AlbumID, &j.Title, &j.Status, &j.Done, &j.Total, &j.Message, &j.Error); err != nil {
+		var item queued
+		if err := rows.Scan(&item.job.AlbumID, &item.job.Title, &item.job.Status, &item.job.Done, &item.job.Total, &item.job.Message, &item.job.Error, &item.pos, &item.updated); err != nil {
 			return nil, err
 		}
-		out = append(out, j)
+		if item.pos != 0 {
+			allZero = false
+		}
+		raw = append(raw, item)
 	}
-	if out == nil {
-		out = []Job{}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	sort.SliceStable(raw, func(i, j int) bool {
+		if allZero {
+			return raw[i].updated > raw[j].updated
+		}
+		return raw[i].pos < raw[j].pos
+	})
+	out := make([]Job, 0, len(raw))
+	for _, item := range raw {
+		out = append(out, item.job)
+	}
+	return out, nil
+}
+
+// SaveQueuePositions stores the visible queue order. Missing ids are left as they are.
+func (s *Store) SaveQueuePositions(pos map[int64]int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	for id, place := range pos {
+		if _, err := tx.Exec(`UPDATE jobs SET queue_pos=? WHERE jm_id=?`, place, id); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) AddSearch(query string) error {

@@ -1,6 +1,9 @@
 package app.jmcomic.reader.jm_comic_reader
 
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterActivity
@@ -34,6 +37,13 @@ class MainActivity : FlutterActivity() {
                 "volumeTurns" -> {
                     volumeTurns = call.argument<Boolean>("enabled") == true
                     result.success(null)
+                }
+                "unmetered" -> {
+                    val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                    val caps = manager.getNetworkCapabilities(manager.activeNetwork)
+                    val unmetered = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
+                        caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+                    result.success(unmetered)
                 }
                 "reveal" -> {
                     val path = call.argument<String>("path")

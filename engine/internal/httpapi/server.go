@@ -14,6 +14,8 @@ import (
 	"github.com/bingking148/JMComicReaderProject/engine/internal/dataroot"
 	"github.com/bingking148/JMComicReaderProject/engine/internal/jm"
 	"github.com/bingking148/JMComicReaderProject/engine/internal/library"
+	"github.com/bingking148/JMComicReaderProject/engine/internal/transfer"
+	"github.com/bingking148/JMComicReaderProject/engine/internal/updatecheck"
 	"github.com/bingking148/JMComicReaderProject/engine/internal/version"
 )
 
@@ -45,6 +47,33 @@ type Backend interface {
 	ClearCache() (int64, error)
 	Relocate(path, mode string) (dataroot.Result, error)
 	AgeAccepted() bool
+	ReadingHistory() ([]library.HistoryEntry, error)
+	ContinueReading() (library.HistoryEntry, bool, error)
+	ReadingStats() (library.Stats, error)
+	SetLocalTags(id int64, tags []string) error
+	ListTagCounts() ([]library.TagCount, error)
+	ListCollections() ([]library.Collection, error)
+	CreateCollection(name string) (library.Collection, error)
+	RenameCollection(id int64, name string) error
+	DeleteCollection(id int64) error
+	AddToCollection(id, album int64) error
+	RemoveFromCollection(id, album int64) error
+	ListLibraryFiltered(tag, collection string) ([]library.Comic, error)
+	CheckUpdates(ctx context.Context, ids []int64) ([]library.UpdateReport, error)
+	StartUpdate(id int64) (library.Job, error)
+	EnqueueDownloads(ids []int64) (library.QueueBatch, error)
+	ReorderDownloads(ids []int64) error
+	PauseAllDownloads() error
+	ResumeAllDownloads() error
+	SetDownloadNetwork(wifiOnly, onWifi bool) error
+	RandomBook() (library.Comic, error)
+	SimilarBooks() ([]library.Comic, error)
+	CheckAppUpdate(ctx context.Context) (updatecheck.Info, error)
+	StartSync() (transfer.Offer, error)
+	StopSync() error
+	SyncStatus() transfer.Offer
+	BeginPull(host string, port int, code string) error
+	PullState() transfer.PullStatus
 }
 
 // New serves the engine API on a private listener. token is required on every call.
@@ -67,6 +96,32 @@ func New(b Backend, token string) http.Handler {
 	mux.HandleFunc("POST /v1/downloads/{id}/resume", s.resume)
 	mux.HandleFunc("DELETE /v1/downloads/{id}", s.cancel)
 	mux.HandleFunc("GET /v1/library", s.library)
+	mux.HandleFunc("GET /v1/reading/history", s.readingHistory)
+	mux.HandleFunc("GET /v1/reading/continue", s.readingContinue)
+	mux.HandleFunc("GET /v1/reading/stats", s.readingStats)
+	mux.HandleFunc("PUT /v1/library/{id}/tags", s.setTags)
+	mux.HandleFunc("GET /v1/tags", s.tags)
+	mux.HandleFunc("GET /v1/collections", s.collections)
+	mux.HandleFunc("POST /v1/collections", s.createCollection)
+	mux.HandleFunc("POST /v1/collections/{id}/rename", s.renameCollection)
+	mux.HandleFunc("DELETE /v1/collections/{id}", s.deleteCollection)
+	mux.HandleFunc("POST /v1/collections/{id}/items", s.addCollectionItem)
+	mux.HandleFunc("DELETE /v1/collections/{id}/items/{albumId}", s.removeCollectionItem)
+	mux.HandleFunc("POST /v1/library/updates", s.checkUpdates)
+	mux.HandleFunc("POST /v1/library/{id}/update", s.applyUpdate)
+	mux.HandleFunc("POST /v1/downloads/batch", s.batchDownloads)
+	mux.HandleFunc("POST /v1/downloads/order", s.reorderDownloads)
+	mux.HandleFunc("POST /v1/downloads/pause-all", s.pauseAll)
+	mux.HandleFunc("POST /v1/downloads/resume-all", s.resumeAll)
+	mux.HandleFunc("POST /v1/downloads/network", s.downloadNetwork)
+	mux.HandleFunc("GET /v1/discover/random", s.randomBook)
+	mux.HandleFunc("GET /v1/discover/similar", s.similarBooks)
+	mux.HandleFunc("GET /v1/app/update", s.appUpdate)
+	mux.HandleFunc("POST /v1/sync/start", s.syncStart)
+	mux.HandleFunc("POST /v1/sync/stop", s.syncStop)
+	mux.HandleFunc("GET /v1/sync", s.syncStatus)
+	mux.HandleFunc("POST /v1/sync/pull", s.syncPull)
+	mux.HandleFunc("GET /v1/sync/pull", s.syncPullStatus)
 	mux.HandleFunc("DELETE /v1/library/{id}", s.deleteComic)
 	mux.HandleFunc("GET /v1/library/{id}/reader", s.reader)
 	mux.HandleFunc("PUT /v1/library/{id}/progress", s.progress)
@@ -294,8 +349,8 @@ func (s *server) cancel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *server) library(w http.ResponseWriter, _ *http.Request) {
-	items, err := s.b.ListLibrary()
+func (s *server) library(w http.ResponseWriter, r *http.Request) {
+	items, err := s.b.ListLibraryFiltered(r.URL.Query().Get("tag"), r.URL.Query().Get("collection"))
 	if err != nil {
 		writeErr(w, err)
 		return

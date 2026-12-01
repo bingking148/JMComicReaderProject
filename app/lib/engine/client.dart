@@ -83,14 +83,100 @@ class EngineClient {
   Future<void> resume(int id) => _send('POST', '/v1/downloads/$id/resume', const {});
   Future<void> cancel(int id) => _send('DELETE', '/v1/downloads/$id');
 
-  Future<List<Comic>> library() async {
-    final body = await _send('GET', '/v1/library');
+  Future<DownloadBatch> enqueue(List<int> ids) async {
+    return DownloadBatch.fromJson(await _send('POST', '/v1/downloads/batch', {'albumIds': ids}));
+  }
+
+  Future<List<Job>> reorder(List<int> ids) async {
+    final body = await _send('POST', '/v1/downloads/order', {'ids': ids});
+    return (body['items'] as List<dynamic>? ?? const []).map((e) => Job.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<void> pauseAll() => _send('POST', '/v1/downloads/pause-all', const {});
+  Future<void> resumeAll() => _send('POST', '/v1/downloads/resume-all', const {});
+  Future<void> setNetwork({required bool wifiOnly, required bool onWifi}) {
+    return _send('POST', '/v1/downloads/network', {'wifiOnly': wifiOnly, 'onWifi': onWifi});
+  }
+
+  Future<List<Comic>> library({String tag = '', String collection = ''}) async {
+    final query = <String, String>{
+      if (tag.isNotEmpty) 'tag': tag,
+      if (collection.isNotEmpty) 'collection': collection,
+    };
+    final path = query.isEmpty ? '/v1/library' : '/v1/library?${Uri(queryParameters: query).query}';
+    final body = await _send('GET', path);
     return (body['items'] as List<dynamic>? ?? const []).map((e) => Comic.fromJson(e as Map<String, dynamic>)).toList();
   }
 
   Future<void> deleteComic(int id) => _send('DELETE', '/v1/library/$id');
 
   Future<ReaderDoc> reader(int id) async => ReaderDoc.fromJson(await _send('GET', '/v1/library/$id/reader'));
+
+  Future<HistoryEntry?> continueReading() async {
+    final body = await _send('GET', '/v1/reading/continue');
+    if (body['ok'] != true || body['item'] is! Map<String, dynamic>) return null;
+    return HistoryEntry.fromJson(body['item'] as Map<String, dynamic>);
+  }
+
+  Future<List<HistoryEntry>> readingHistory() async {
+    final body = await _send('GET', '/v1/reading/history');
+    return (body['items'] as List<dynamic>? ?? const [])
+        .map((e) => HistoryEntry.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<ReadingStats> readingStats() async => ReadingStats.fromJson(await _send('GET', '/v1/reading/stats'));
+
+  Future<List<Comic>> similar() async {
+    final body = await _send('GET', '/v1/discover/similar');
+    return (body['items'] as List<dynamic>? ?? const []).map((e) => Comic.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<Comic> randomBook() async => Comic.fromJson(await _send('GET', '/v1/discover/random'));
+
+  Future<List<UpdateReport>> checkUpdates(List<int> ids) async {
+    final body = await _send('POST', '/v1/library/updates', {'ids': ids});
+    return (body['items'] as List<dynamic>? ?? const [])
+        .map((e) => UpdateReport.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<Job> updateBook(int id) async => Job.fromJson(await _send('POST', '/v1/library/$id/update', const {}));
+
+  Future<void> setTags(int id, List<String> tags) => _send('PUT', '/v1/library/$id/tags', {'tags': tags});
+
+  Future<List<TagCount>> tags() async {
+    final body = await _send('GET', '/v1/tags');
+    return (body['items'] as List<dynamic>? ?? const []).map((e) => TagCount.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<List<Shelf>> collections() async {
+    final body = await _send('GET', '/v1/collections');
+    return (body['items'] as List<dynamic>? ?? const []).map((e) => Shelf.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<Shelf> createCollection(String name) async => Shelf.fromJson(await _send('POST', '/v1/collections', {'name': name}));
+
+  Future<void> deleteCollection(int id) => _send('DELETE', '/v1/collections/$id');
+
+  Future<void> addToCollection(int id, int albumId) =>
+      _send('POST', '/v1/collections/$id/items', {'albumId': albumId});
+
+  Future<void> removeFromCollection(int id, int albumId) => _send('DELETE', '/v1/collections/$id/items/$albumId');
+
+  Future<AppRelease> appUpdate() async => AppRelease.fromJson(await _send('GET', '/v1/app/update'));
+
+  Future<SyncOffer> startSync() async => SyncOffer.fromJson(await _send('POST', '/v1/sync/start', const {}));
+
+  Future<void> stopSync() => _send('POST', '/v1/sync/stop', const {});
+
+  Future<SyncOffer> syncStatus() async => SyncOffer.fromJson(await _send('GET', '/v1/sync'));
+
+  Future<SyncPull> startPull({required String host, required int port, required String code}) async {
+    return SyncPull.fromJson(await _send('POST', '/v1/sync/pull', {'host': host, 'port': port, 'code': code}));
+  }
+
+  Future<SyncPull> pullStatus() async => SyncPull.fromJson(await _send('GET', '/v1/sync/pull'));
 
   Future<void> saveProgress(int id, String chapterId, int page, double offset) {
     return _send('PUT', '/v1/library/$id/progress', {

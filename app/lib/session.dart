@@ -7,6 +7,7 @@ import 'engine/client.dart';
 import 'engine/data_root.dart';
 import 'engine/host.dart';
 import 'engine/models.dart';
+import 'engine/network.dart';
 
 class Session extends ChangeNotifier with WidgetsBindingObserver {
   EngineClient? engine;
@@ -16,6 +17,7 @@ class Session extends ChangeNotifier with WidgetsBindingObserver {
   bool booting = true;
   String? bootError;
   Timer? _poll;
+  bool? _reportedWifi;
 
   Future<void> boot() async {
     WidgetsBinding.instance.addObserver(this);
@@ -109,6 +111,26 @@ class Session extends ChangeNotifier with WidgetsBindingObserver {
     try {
       jobs = await api.downloads();
       notifyListeners();
+    } catch (_) {}
+    await reportNetwork();
+  }
+
+  /// Tells the engine whether new downloads may use the current network.
+  Future<void> reportNetwork({bool force = false}) async {
+    if (engine == null || !settings.ageAccepted) return;
+    if (!settings.wifiOnly) {
+      if (!force && _reportedWifi == null) return;
+      _reportedWifi = null;
+      try {
+        await api.setNetwork(wifiOnly: false, onWifi: true);
+      } catch (_) {}
+      return;
+    }
+    final onWifi = await DeviceNetwork.unmetered();
+    if (!force && _reportedWifi == onWifi) return;
+    _reportedWifi = onWifi;
+    try {
+      await api.setNetwork(wifiOnly: true, onWifi: onWifi);
     } catch (_) {}
   }
 

@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "v2.2.0"
+      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -15,6 +15,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Release version
+        id: ver
+        shell: bash
+        run: |
+          set -eu
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="2.3.0"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v4
         with:
@@ -51,18 +63,47 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
 
+      - name: Configure release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -eu
+          missing=0
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            eval "value=\${$name:-}"
+            if [ -z "$value" ]; then
+              echo "Missing repository secret $name" >&2
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Add the four Android signing secrets named in the README. This job does not fall back to the debug key." >&2
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/jmcomic-release.jks"
+          {
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/jmcomic-release.jks"
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
       - name: Build arm64 APK
         run: |
           set -eu
+          version="${{ steps.ver.outputs.version }}"
           bash scripts/build-android-engine.sh
           cd app
           flutter build apk --release --target-platform android-arm64
-          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/JMComicReader-2.2.0-arm64.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/JMComicReader-${version}-arm64.apk"
 
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: JMComicReader-2.2.0-arm64.apk
+          path: JMComicReader-${{ steps.ver.outputs.version }}-arm64.apk
           if-no-files-found: error
 
   windows:
@@ -70,6 +111,17 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Release version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+          } else {
+            $version = "2.3.0"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - uses: actions/setup-go@v5
         with:
@@ -103,23 +155,25 @@ jobs:
       - name: Build installer
         shell: pwsh
         run: |
+          $version = "${{ steps.ver.outputs.version }}"
           $iscc = @(
             "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
             "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
           ) | Where-Object { Test-Path $_ } | Select-Object -First 1
           if (-not $iscc) { throw "ISCC.exe not found" }
-          & $iscc /DAppVersion=2.2.0 "app\windows\installer\JMComicReader.iss"
-          if (-not (Test-Path "dist\JMComicReader-Setup-v2.2.0.exe")) { throw "Installer was not produced" }
+          & $iscc "/DAppVersion=$version" "app\windows\installer\JMComicReader.iss"
+          if (-not (Test-Path "dist\JMComicReader-Setup-v$version.exe")) { throw "Installer was not produced" }
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows-setup
-          path: dist/JMComicReader-Setup-v2.2.0.exe
+          path: dist/JMComicReader-Setup-v${{ steps.ver.outputs.version }}.exe
           if-no-files-found: error
 
   publish:
     name: Publish GitHub Release
     needs: [android, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -129,32 +183,27 @@ jobs:
       - name: List release files
         run: find release-files -type f -printf '%s %p\n'
 
-      - name: Publish v2.2.0
+      - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.2.0
-          name: JMComicReader v2.2.0
+          tag_name: ${{ github.ref_name }}
+          name: JMComicReader ${{ github.ref_name }}
           draft: false
           prerelease: false
           make_latest: true
           generate_release_notes: false
           files: |
-            release-files/android-apk/JMComicReader-2.2.0-arm64.apk
-            release-files/windows-setup/JMComicReader-Setup-v2.2.0.exe
+            release-files/android-apk/*.apk
+            release-files/windows-setup/*.exe
           body: |
-            JMComicReader 2.2.0。桌面和 Android 都是独立应用：Go 引擎在本机进程里，Flutter 负责窗口和阅读。不需要 Python，也不需要另一台电脑上的服务。使用前需确认已年满 18 岁。
+            JMComicReader ${{ github.ref_name }}。桌面和 Android 都是独立应用：Go 引擎在本机进程里，Flutter 负责窗口和阅读。不需要 Python，也不需要另一台电脑上的服务。使用前需确认已年满 18 岁。
 
-            相对 2.1.0：
+            2.3.0 起增加继续阅读和阅读记录、只下载新章节、批量下载队列、本地标签和自建书架、本机随机和相近推荐、阅读统计，以及局域网同步书架。Android 音量键可以翻页。屏幕常亮只在阅读时生效。
 
-            - Windows 安装向导可以分别选择程序目录和漫画数据目录。设置里可以更改数据目录、打开漫画目录、导入文件夹或 zip / cbz、查看占用，并只清理封面缓存。
-            - 首页有推荐关键词、分类、每日最新和收藏最多。搜索后可以按排序和时间筛选。
-            - 取消下载会先确认。确认后删除这次已下载的文件；点「留下」则继续。暂停保留已下的页。
-            - 会记住较快的官方线路，列表和封面可以先用缓存。设置里的 HTTP 或 HTTPS 代理默认关闭。
+            已经安装 2.2.0 的手机，如果这只安装包的签名和旧包不同，需要先卸载一次。从这一版起使用仓库里配置的固定签名，之后可以覆盖安装。卸载会清掉应用私有目录里的漫画，卸之前请先备份或同步。
 
-            阅读器仍是 2.1.0 那套：打开就是页面，点中间或按 Esc 才出工具条。底栏是上一话、页码滑块和下一话。
-
-            - `JMComicReader-2.2.0-arm64.apk`：Android arm64 安装包。引擎嵌在应用里。
-            - `JMComicReader-Setup-v2.2.0.exe`：Windows 安装程序。装好后打开的是本机窗口，`jmengine.exe` 在主程序旁边。
+            - Android arm64 安装包。引擎嵌在应用里。
+            - Windows 安装程序。装好后打开的是本机窗口，`jmengine.exe` 在主程序旁边。
 
             下载的漫画保存在数据目录里，更新安装不会删除它们。
         env:
